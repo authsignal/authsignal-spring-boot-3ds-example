@@ -162,3 +162,7 @@ changing it later orphans existing passkeys. Locally, the rpId is `localhost`.
 - **No hardening.** The ACS endpoints trust anyone who knows the transaction ID: they can start a handoff or submit a token, and a failed validation declines the transaction for good. A real ACS binds these calls to the challenge session, authenticates its endpoints, rate-limits OTP and handoff requests, keeps an audit trail and identifies the cardholder from the card, not an email address.
 - **Use a sandbox tenant.** Runs send real email OTPs and create real passkeys in the tenant you configure. Use a test tenant and test email addresses only.
 - **Browser support.** SPC needs Chromium; other browsers use a standard passkey prompt. The pages need the public CDNs above to be reachable.
+
+## License
+
+[MIT](LICENSE)
