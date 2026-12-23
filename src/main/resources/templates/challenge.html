@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verify your payment</title>
+  <link rel="stylesheet" th:href="@{/style.css}">
+  <!-- Authsignal Web SDK from a CDN, pinned with Subresource Integrity. -->
+  <script src="https://cdn.jsdelivr.net/npm/@authsignal/browser@1.23.0/dist/index.min.js"
+          integrity="sha384-I+AqZo05UASOUOq9sQ1+HORUvuA3bCGeYgsm9YALUPb3UmN+L+VH/Hn4KT1JZq09"
+          crossorigin="anonymous"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"
+          integrity="sha384-mZT2gIty7ZDdOGkxfP6joZcYdMW1Jvj9dRlfpTmaJAKKXTqzygtB22k7FLe+KZC1"
+          crossorigin="anonymous"></script>
+</head>
+<body class="challenge">
+<main>
+  <h1>Demo Bank</h1>
+  <p class="muted">Confirm this payment</p>
+  <div class="card">
+    <div class="amount" th:text="${payment.currency + ' ' + payment.amount}">USD 149.00</div>
+    <dl>
+      <dt>To</dt><dd th:text="${payment.payeeName}">Demo Store</dd>
+      <dt>Card</dt><dd th:text="${payment.instrumentDisplayName}">Visa ••4242</dd>
+    </dl>
+  </div>
+
+  <p id="message" aria-live="polite"></p>
+
+  <section id="step-passkey" hidden>
+    <button id="passkey-button" type="button">Confirm with passkey</button>
+    <button id="otp-button" type="button" class="secondary">Email me a code</button>
+  </section>
+
+  <section id="step-otp" hidden>
+    <form id="otp-form">
+      <label for="otp">Code sent to <span th:text="${payment.email}"></span></label>
+      <input id="otp" inputmode="numeric" autocomplete="one-time-code" required>
+      <button type="submit">Verify</button>
+      <button id="resend-button" type="button" class="secondary">Resend code</button>
+    </form>
+  </section>
+
+  <section id="step-uplift" hidden>
+    <h2>Pay faster next time</h2>
+    <p>Create a passkey on this device. Next time, you confirm payments with your fingerprint, face or screen lock.</p>
+    <button id="uplift-button" type="button">Create passkey</button>
+    <button id="skip-button" type="button" class="secondary">Not now</button>
+  </section>
+
+  <section id="step-handoff" hidden>
+    <h2>Approve on your phone</h2>
+    <p>Scan this code with your phone, or open the link on it. The link works once, for 2 minutes.</p>
+    <div id="qr"></div>
+    <p><a id="handoff-link" target="_blank" rel="noopener">Open approval link</a></p>
+    <p class="muted">Waiting for approval…</p>
+    <button id="handoff-back" type="button" class="secondary">Back</button>
+  </section>
+
+  <p id="handoff-entry" hidden><button id="handoff-button" type="button" class="link">Approve on your phone instead</button></p>
+
+  <form id="cres-form" method="post" th:action="${notificationUrl}" hidden>
+    <input type="hidden" name="cres">
+  </form>
+</main>
+
+<script th:inline="javascript">
+  const transId = /*[[${transId}]]*/ "";
+  const token = /*[[${token}]]*/ "";
+  const hasPasskey = /*[[${hasPasskey}]]*/ false;
+  const instrumentDisplayName = /*[[${payment.instrumentDisplayName}]]*/ "";
+  const client = new authsignal.Authsignal({
+    tenantId: /*[[${tenantId}]]*/ "",
+    baseUrl: /*[[${clientUrl}]]*/ "",
+  });
+
+  let otpToken = null;
+  let polling = null;
+  let previousStep = null;
+
+  const $ = (id) => document.getElementById(id);
+  const say = (text) => { $("message").textContent = text; };
+
+  function show(step) {
+    for (const s of ["passkey", "otp", "uplift", "handoff"]) $("step-" + s).hidden = s !== step;
+    // The second device approves with a passkey, so only offer it to cardholders who have one.
+    $("handoff-entry").hidden = !hasPasskey || !(step === "passkey" || step === "otp");
+  }
+
+  async function postJson(url, body) {
+    const res = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+    if (!res.ok) throw new Error(`${url} returned ${res.status}`);
+    return res.json();
+  }
+
+  // Send the CRes to the merchant's notificationURL, as an ACS does at the end of a challenge.
+  let cresSent = false;
+  function sendCres(result) {
+    clearInterval(polling);
+    if (cresSent) return;
+    cresSent = true;
+    show(null);
+    say(result.transStatus === "Y" ? "Payment verified." : "We couldn't verify this payment.");
+    $("cres-form").elements.cres.value = result.cres;
+    $("cres-form").submit();
+  }
+
+  async function finish(resultToken) {
+    say("Checking…");
+    try {
+      sendCres(await postJson(`/acs/challenge/${transId}/complete`, {token: resultToken}));
+    } catch (error) {
+      console.warn("Couldn't complete the challenge", error);
+      say("We couldn't verify this payment. Try again.");
+    }
+  }
+
+  // Returning cardholder: SPC shows the amount and payee in the browser's own dialog (Chromium).
+  // Other browsers get a standard passkey prompt. Cancel or no passkey falls back to an email code.
+  async function confirmWithPasskey() {
+    $("passkey-button").disabled = true;
+    try {
+      const response = await client.securePayment.isAvailable()
+        ? await client.securePayment.verify({token})
+        : await client.passkey.signIn({token});
+      if (response.data?.isVerified && response.data.token) return finish(response.data.token);
+      console.warn("Passkey not verified", response.error);
+      sendCode("Your passkey didn't work. We've emailed you a code instead.");
+    } catch (error) {
+      console.warn("Passkey cancelled or failed", error);
+      sendCode("Passkey cancelled. We've emailed you a code instead.");
+    } finally {
+      $("passkey-button").disabled = false;
+    }
+  }
+
+  async function sendCode(reason) {
+    client.setToken(token);
+    let response;
+    try {
+      response = await client.email.challenge();
+    } catch (error) {
+      response = {error};
+    }
+    if (response.error) return say("We couldn't send a code. Try again in a moment.");
+    say(reason || "We've emailed you a code.");
+    show("otp");
+    $("otp").focus();
+  }
+
+  async function verifyCode(event) {
+    event.preventDefault();
+    let response;
+    try {
+      response = await client.email.verify({code: $("otp").value.trim()});
+    } catch (error) {
+      return say("We couldn't check that code. Try again in a moment.");
+    }
+    if (!response.data?.isVerified) return say("That code didn't work. Check it and try again.");
+    otpToken = response.data.token;
+    if (hasPasskey) return finish(otpToken);
+    say("Code verified.");
+    show("uplift");
+  }
+
+  // Passkey uplift after the legacy OTP: an SPC-capable passkey, so the next challenge can use SPC.
+  // The payment is already verified by the code, so a failed enrolment doesn't decline it.
+  async function createPasskey() {
+    $("uplift-button").disabled = true;
+    try {
+      const response = await client.securePayment.enroll({token: otpToken, instrumentDisplayName});
+      say(response.error ? "We couldn't create a passkey this time." : "Passkey created.");
+    } catch (error) {
+      say("Passkey not created.");
+    }
+    finish(otpToken);
+  }
+
+  async function startHandoff() {
+    previousStep = $("step-otp").hidden ? "passkey" : "otp";
+    let url;
+    try {
+      ({url} = await postJson(`/acs/challenge/${transId}/handoff`));
+    } catch (error) {
+      return say("We couldn't start approval on your phone. Try another way.");
+    }
+    const qr = qrcode(0, "M");
+    qr.addData(url);
+    qr.make();
+    $("qr").innerHTML = qr.createSvgTag({scalable: true});
+    $("handoff-link").href = url;
+    say("");
+    show("handoff");
+    clearInterval(polling);
+    // Poll until the second device finishes, or until the 2-minute link expires.
+    const expiresAt = Date.now() + 2 * 60 * 1000;
+    let inFlight = false;
+    polling = setInterval(async () => {
+      if (Date.now() > expiresAt) {
+        clearInterval(polling);
+        return say("The approval link expired. Go back to try again.");
+      }
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const res = await fetch(`/acs/challenge/${transId}/status`);
+        if (!res.ok) return;
+        const result = await res.json();
+        if (result.transStatus !== "pending") sendCres(result);
+      } catch (error) {
+        console.warn("Status check failed", error);
+      } finally {
+        inFlight = false;
+      }
+    }, 2000);
+  }
+
+  $("passkey-button").onclick = confirmWithPasskey;
+  $("otp-button").onclick = () => sendCode();
+  $("resend-button").onclick = () => sendCode("We've sent a new code.");
+  $("otp-form").onsubmit = verifyCode;
+  $("uplift-button").onclick = createPasskey;
+  $("skip-button").onclick = () => finish(otpToken);
+  $("handoff-button").onclick = startHandoff;
+  $("handoff-back").onclick = () => { clearInterval(polling); say(""); show(previousStep); };
+
+  if (hasPasskey) show("passkey"); else sendCode();
+</script>
+</body>
+</html>

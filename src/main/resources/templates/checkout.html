@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo Store checkout</title>
+  <link rel="stylesheet" th:href="@{/style.css}">
+</head>
+<body>
+<main>
+  <h1>Demo Store</h1>
+  <p class="muted">Mock merchant checkout. The purchase is fictional.</p>
+
+  <form class="card" th:if="${payment == null}" method="post" th:action="@{/merchant/pay}">
+    <h2>Pay with card</h2>
+    <label for="email">Cardholder email</label>
+    <input id="email" name="email" type="email" required autocomplete="email" placeholder="you@example.com">
+    <label for="card">Card</label>
+    <input id="card" name="card" value="Visa ••4242" required>
+    <label for="amount">Amount</label>
+    <input id="amount" name="amount" value="149.00" inputmode="decimal" pattern="\d+\.\d{2}" required>
+    <label for="currency">Currency</label>
+    <input id="currency" name="currency" value="USD" pattern="[A-Z]{3}" required>
+    <button type="submit">Pay</button>
+  </form>
+
+  <div th:if="${payment != null}">
+    <div class="card">
+      <div class="amount" th:text="${payment.currency + ' ' + payment.amount}">USD 149.00</div>
+      <p class="muted" th:text="${payment.instrumentDisplayName}">Visa ••4242</p>
+      <p id="result" th:if="${transStatus != 'C'}" th:class="'result ' + ${transStatus}"
+         th:text="${transStatus == 'Y' ? 'Payment approved without a challenge (transStatus Y)' : 'Payment declined (transStatus N)'}"></p>
+      <p id="result" class="result" th:if="${transStatus == 'C'}" aria-live="polite">Your bank is verifying this payment…</p>
+    </div>
+    <!-- The 3DS challenge window. allow= delegates SPC and passkeys to the ACS origin. -->
+    <iframe th:if="${challengeUrl != null}" id="challenge" th:src="${challengeUrl}" title="Bank verification"
+            allow="payment; publickey-credentials-get; publickey-credentials-create"></iframe>
+    <p><a th:href="@{/}">New purchase</a></p>
+  </div>
+</main>
+<script>
+  // The notify page (posted to by the ACS iframe, on this origin) reports the result here.
+  window.addEventListener("message", (event) => {
+    if (event.origin !== location.origin || !event.data || !event.data.transStatus) return;
+    const el = document.getElementById("result");
+    const approved = event.data.transStatus === "Y";
+    el.className = "result " + (approved ? "Y" : "N");
+    el.textContent = approved ? "Payment approved (transStatus Y)" : "Payment declined (transStatus N)";
+    document.getElementById("challenge").hidden = true;
+  });
+</script>
+</body>
+</html>

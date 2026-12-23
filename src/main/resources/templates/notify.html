@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <title>Verification complete</title>
+  <link rel="stylesheet" th:href="@{/style.css}">
+</head>
+<body>
+<main>
+  <p th:class="'result ' + ${transStatus}" th:text="${transStatus == 'Y' ? 'Verified' : 'Not verified'}"></p>
+</main>
+<script th:inline="javascript">
+  parent.postMessage({transStatus: /*[[${transStatus}]]*/ "N"}, location.origin);
+</script>
+</body>
+</html>

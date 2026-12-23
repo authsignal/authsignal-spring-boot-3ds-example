@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Demo Bank app</title>
+  <meta name="referrer" content="no-referrer">
+  <link rel="stylesheet" th:href="@{/style.css}">
+  <script src="https://cdn.jsdelivr.net/npm/@authsignal/browser@1.23.0/dist/index.min.js"
+          integrity="sha384-I+AqZo05UASOUOq9sQ1+HORUvuA3bCGeYgsm9YALUPb3UmN+L+VH/Hn4KT1JZq09"
+          crossorigin="anonymous"></script>
+</head>
+<body>
+<main>
+  <h1>Demo Bank app</h1>
+  <p class="muted">Simulated. A native bank app does the same with the Authsignal mobile SDK.</p>
+
+  <div id="payment" class="card" hidden>
+    <p>Approve this payment?</p>
+    <div class="amount" id="amount"></div>
+    <dl>
+      <dt>To</dt><dd id="payee"></dd>
+      <dt>Card</dt><dd id="instrument"></dd>
+    </dl>
+    <button id="approve-button" type="button">Approve with passkey</button>
+  </div>
+
+  <p id="message" aria-live="polite">Loading…</p>
+</main>
+
+<script th:inline="javascript">
+  const client = new authsignal.Authsignal({
+    tenantId: /*[[${tenantId}]]*/ "",
+    baseUrl: /*[[${clientUrl}]]*/ "",
+  });
+  const $ = (id) => document.getElementById(id);
+  const say = (text) => { $("message").textContent = text; };
+
+  // The reference is in the URL fragment. Remove it from the address bar and history.
+  const ref = new URLSearchParams(location.hash.slice(1)).get("ref") || "";
+  history.replaceState(null, "", location.pathname);
+
+  let handoff = null;
+
+  async function load() {
+    let res, json;
+    try {
+      res = await fetch("/bank/handoff", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ref})});
+      json = await res.json();
+    } catch (error) {
+      return say("We couldn't load this approval. Try again.");
+    }
+    if (!res.ok) return say(json.error || "This approval link has expired or was already used.");
+    handoff = json;
+    $("amount").textContent = `${json.currency} ${json.amount}`;
+    $("payee").textContent = json.payeeName;
+    $("instrument").textContent = json.instrumentDisplayName;
+    $("payment").hidden = false;
+    say("");
+  }
+
+  // Sign with this device's passkey using the token handed over by the ACS.
+  async function approve() {
+    $("approve-button").disabled = true;
+    try {
+      let response;
+      try {
+        response = await client.passkey.signIn({token: handoff.token});
+      } catch (error) {
+        $("approve-button").disabled = false;
+        return say("Passkey cancelled or not available on this device.");
+      }
+      if (!response.data?.isVerified) {
+        $("approve-button").disabled = false;
+        return say("Your passkey didn't verify. Try again.");
+      }
+      const res = await fetch(`/acs/challenge/${handoff.transId}/complete`, {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: response.data.token}),
+      });
+      const {transStatus} = res.ok ? await res.json() : {};
+      $("payment").hidden = true;
+      say(transStatus === "Y" ? "Approved. Return to your other device to finish." : "We couldn't verify this payment.");
+    } catch (error) {
+      $("payment").hidden = true;
+      say("We couldn't verify this payment.");
+    }
+  }
+
+  $("approve-button").onclick = approve;
+  load();
+</script>
+</body>
+</html>
